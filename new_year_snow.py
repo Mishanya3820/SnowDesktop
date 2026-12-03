@@ -1,6 +1,6 @@
 """
  Установка:   pip install PySide6
-Запуск:      python new_year_snow_v5.py
+Запуск:      python new_year_snow.py
 
 
 ГОРЯЧИЕ КЛАВИШИ
