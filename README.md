@@ -7,6 +7,10 @@ Installing a library using pip
 
 ```pip install PySide6```
 
+Launch - `cd PathToFolder` `python new_year_snow.py`
+
+- What is the NewYearScript.vbs file used for?
+
 The NewYearScript.vbs file was created to run at startup
 
 - How do I set a script to run at startup?
