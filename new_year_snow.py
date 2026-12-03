@@ -24,7 +24,6 @@ from ctypes import wintypes
 if sys.platform != "win32":
     sys.exit("Скрипт работает только в Windows.")
 
-# Работаем в физических пикселях, чтобы координаты Qt и окон Windows совпадали
 os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "0")
 
@@ -39,8 +38,8 @@ except ImportError:
     sys.exit("Не найден PySide6. Установите его командой:  pip install PySide6")
 
 # ============================== НАСТРОЙКИ ==============================
-FPS = 40                     # кадров в секунду (на 2-3 мониторах можно поставить 30)
-FLAKES_MAX = 420             # максимум снежинок (метель использует все)
+FPS = 40                     # кадров в секунду 
+FLAKES_MAX = 420             # максимум снежинок 
 FLAKE_MIN, FLAKE_MAX = 8, 18 # размер снежинок, px (при масштабе 100%)
 SPEED_MIN, SPEED_MAX = 35, 95    # скорость падения, px/сек
 SWAY = 22                    # покачивание снежинок
@@ -1977,10 +1976,10 @@ class SnowOverlay(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(l - 1, tp - 1, r - l + 2, b - tp + 2), 7, 7)
             for i, (ox, oy) in enumerate(pts):
-                if mode == "wave":                                    # волна бежит по кругу
+                if mode == "wave":                                    
                     v = 0.5 + 0.5 * math.sin(t * 4.0 - i * 0.45)
                     v = v * v
-                elif mode == "twinkle":                               # каждая лампочка мигает сама
+                elif mode == "twinkle":                               
                     v = 0.5 + 0.5 * math.sin(t * 2.6 + i * 2.399)
                 else:
                     v = 1.0
@@ -2001,7 +2000,7 @@ class SnowOverlay(QWidget):
 
         if self.frame % REFRESH_EVERY == 0:
             self.refresh(now)
-        if self.frame % FPS == 0:   # раз в секунду поднимаем оверлей над панелью задач
+        if self.frame % FPS == 0:   
             user32.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
 
         self.handle_mouse(dt)
@@ -2102,7 +2101,7 @@ class SnowOverlay(QWidget):
         p.setBrush(QBrush(grad))
         p.setPen(self.ball_pen)
         p.drawEllipse(QPointF(x, y), r, r)
-        if ang is not None:                      # крапинки, по которым видно, как шар катится
+        if ang is not None:                      
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(self.speck_brush)
             for k in range(4):
@@ -2322,8 +2321,8 @@ class SnowOverlay(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(False)     # приложение живёт в трее
-    overlay = SnowOverlay()  # noqa: F841  (держим ссылку, чтобы окно не удалилось)
+    app.setQuitOnLastWindowClosed(False)     
+    overlay = SnowOverlay()  
     print("Снег идёт! Все настройки - в меню значка снежинки в трее (справа внизу).")
     print("Горячие клавиши (с Ctrl+Alt): Q - выход, P - пауза, C - убрать снег, F - насыпать,")
     print("L/N/B - погода, A/D/S - ветер, G - гирлянды, M - режим гирлянд,")
