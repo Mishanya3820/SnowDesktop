@@ -953,16 +953,37 @@ class LiveWallpaper:
                 win.update(r)
 
     def stop(self):
+        """Полностью удаляем окна обоев из рабочего стола Windows."""
         if self.timer is not None:
             self.timer.stop()
+            self.timer.deleteLater()
             self.timer = None
-        for win in self.windows:
+
+        windows, self.windows = self.windows, []
+        for win in windows:
             try:
-                win.close()
+                # close() только скрывает QWidget. Для окна, вручную встроенного
+                # через SetParent в WorkerW/Progman, этого недостаточно:
+                # системный HWND может остаться поверх штатных обоев.
+                win.hide()
+                hwnd = int(win.winId())
+
+                # Сначала гарантированно убираем окно с экрана, затем уничтожаем
+                # нативное окно. QWidget.destroy() синхронно вызывает DestroyWindow.
+                user32.ShowWindow(hwnd, 0)  # SW_HIDE
+                win.destroy(True, True)
+
+                # После уничтожения HWND освобождаем сам объект Qt.
                 win.deleteLater()
             except Exception:
-                pass
-        self.windows = []
+                # Даже если один монитор завершился с ошибкой, остальные окна
+                # должны быть обработаны.
+                try:
+                    win.hide()
+                    win.destroy(True, True)
+                    win.deleteLater()
+                except Exception:
+                    pass
 
 
 # ------------------------- Сугроб -------------------------
