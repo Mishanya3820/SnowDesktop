@@ -1,9 +1,11 @@
 """
- Установка:   pip install PySide6
-Запуск:      python new_year_snow_v5.py
+Новогодний снег на рабочем столе, версия 7 (Windows 10/11)
+
+Установка:   pip install PySide6
+Запуск:      python new_year_snow.py
 
 
-ГОРЯЧИЕ КЛАВИШИ
+ГОРЯЧИЕ КЛАВИШИ (все с Ctrl+Alt, работают из любого окна)
   Q - выход                   P - пауза / продолжить
   C - убрать весь снег        F - насыпать сугробы сразу
   I - вкл/выкл мышиное управление снегом
@@ -29,9 +31,9 @@ os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
 os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "0")
 
 try:
-    from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-    from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QIcon,
-                               QLinearGradient, QPainter, QPainterPath, QPen,
+    from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
+    from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QGuiApplication,
+                               QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
                                QPixmap, QPolygonF, QRadialGradient, QRegion)
     from PySide6.QtWidgets import (QApplication, QFileDialog, QMenu,
                                    QSystemTrayIcon, QWidget)
@@ -60,9 +62,9 @@ MAX_DRIFT_WINDOW = 15        # макс. высота снега на окнах
 GROWTH = 8.0                 # скорость роста сугробов (1 = очень медленно, 8 = быстро, 15 = почти сразу)
 REPOSE_DEG = 35              # угол откоса: меньше = рассыпчатее
 GRAVITY = 1100               # гравитация, px/сек^2
-BOUNCE_SPEED = 260           # быстрее этого крошки отскакивают
+SPLASH_SPEED = 380           # при ударе о землю быстрее этого снег рассыпается пылью (отскока нет)
 SHED_SPEED = 90              # скорость окна, с которой с него начинает сыпаться снег
-MAX_CRUMBS = 900             # лимит летящих крошек
+MAX_CRUMBS = 1500            # лимит летящих комьев и крошек
 REFRESH_EVERY = 1            # опрос окон раз в N кадров
 DESKTOP_ONLY = True          # True: снег виден только на рабочем столе (окна его закрывают)
 SNOWMAN_ANIM = True          # анимация появления снеговика
@@ -76,11 +78,20 @@ GARLAND_MODE = "twinkle"     # twinkle - мигают, wave - бегущая в�
 GARLAND_PALETTE = "color"    # color - разноцветные, warm - тёплые, cold - холодные
 GARLAND_SPACING = 22         # расстояние между лампочками, px
 GARLAND_WINDOWS = 8          # на скольких верхних окнах рисовать гирлянды
+ERODE_RATE = 1.2             # как охотно ветер сдувает снег с верхушек сугробов (0 - не сдувает)
+WALLPAPER = True             # живые обои (домик в зимнем лесу) включены при первом запуске
+WALLPAPER_FPS = 24           # частота обновления живых обоев
 SAVE_SETTINGS = True         # запоминать выбор из меню в трее между запусками (он главнее настроек выше)
 
 INTERACTIVE = True           # мышиное управление снегом включено при старте
-SWEEP_SPEED = 220            # скорость курсора (px/сек), с которой он "смахивает" снег
-SWEEP_RADIUS = 26            # радиус "варежки", px
+SWEEP_SPEED = 110            # смахивание начинается, когда курсор идёт вдоль сугроба быстрее (px/сек)
+SWEEP_RADIUS = 70            # длина "шлейфа" за курсором, в котором сметается снег, px
+SWEEP_GUARD = 26             # снег в этом радиусе вокруг курсора не трогаем (чтобы можно было схватить), px
+SWEEP_ARM_DIST = 16          # столько px курсор должен пройти над снегом, прежде чем начнётся смахивание
+SWEEP_LEVEL = "mid"          # чувствительность смахивания: off - выкл, low, mid, high (меню в трее)
+SWEEP_FLAKES = True          # снежинки разлетаются от курсора, как от порыва ветра
+SWEEP_POWER = {"off": 0.0, "low": 0.5, "mid": 1.0, "high": 1.8}
+SWEEP_LEVEL_NAMES = {"off": "Выключено", "low": "Слабая", "mid": "Средняя", "high": "Сильная"}
 CRUMBLE_SPEED = 220          # быстрее этого шар в руке начинает крошиться, px/сек
 ROLL_PICKUP = 0.8            # как охотно катящийся шар собирает снег
 ROLL_FRICTION = 1.6          # трение качения (больше = шары быстрее останавливаются)
@@ -96,6 +107,7 @@ HOTKEYS = {                  # все работают вместе с Ctrl+Alt
     "wind_left": "A", "wind_right": "D", "calm": "S",
     "garlands": "G", "garland_mode": "M",
     "plow": "U", "plow_next": "T", "plow_now": "K",
+    "wallpaper": "W",
 }
 # =======================================================================
 
@@ -109,6 +121,21 @@ user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.IsZoomed.argtypes = [wintypes.HWND]
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = ctypes.c_void_p
+user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowW.restype = wintypes.HWND
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                       wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                       ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+user32.SetParent.argtypes = [wintypes.HWND, wintypes.HWND]
+user32.SetParent.restype = wintypes.HWND
+user32.GetParent.argtypes = [wintypes.HWND]
+user32.GetParent.restype = wintypes.HWND
 user32.IsWindow.argtypes = [wintypes.HWND]
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -214,6 +241,28 @@ def scan_windows(own_pid):
 
     user32.EnumWindows(WNDENUMPROC(callback), 0)
     return wins, trays
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+
+def fills_work_area(hwnd, l, t, r, b, tol=8):
+    """Окно занимает всю рабочую область монитора (развёрнуто или в полноэкранном режиме)?
+    IsZoomed такие окна не всегда распознаёт (F11 в браузере, видео, игры), поэтому
+    дополнительно сравниваем размеры окна с размерами монитора."""
+    try:
+        hmon = user32.MonitorFromWindow(hwnd, 2)         # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            w = mi.rcWork
+            return (l <= w.left + tol and t <= w.top + tol
+                    and r >= w.right - tol and b >= w.bottom - tol)
+    except Exception:
+        pass
+    return False
 
 
 def subtract(intervals, a, b):
@@ -346,6 +395,576 @@ class Puff:
     __slots__ = ("x", "y", "vx", "vy", "life", "max", "size", "key")
 
 
+# ------------------------- Живые обои -------------------------
+FLOOR_KEY = ("floor", 0)          # "пол" - низ экрана (сюда ложится снег, если нет панели задач)
+GWL_STYLE = -16
+
+
+def is_tray(key):
+    return isinstance(key, tuple) and key[0] == "tray"
+
+
+def col_noise(c, salt=0):
+    """Детерминированный "шум" 0..1 для столбика c (чтобы неровности снега не мерцали)."""
+    v = (c * 2654435761 + salt * 97531 + 12345) & 0xFFFFFFFF
+    v ^= v >> 15
+    v = (v * 2246822519) & 0xFFFFFFFF
+    v ^= v >> 13
+    return (v & 0xFFFF) / 65535.0
+
+
+def find_desktop():
+    """
+    Ищем окно рабочего стола, в которое можно встроить свои обои так, чтобы они оказались
+    ПОЗАДИ значков, но поверх родных обоев. Возвращает {"parent": hwnd, "after": hwnd|None}
+    или None, если подходящего окна не нашли.
+    """
+    progman = user32.FindWindowW("Progman", None)
+    if not progman:
+        return None
+    res = ctypes.c_size_t(0)
+    # просим Проводник создать отдельное окно WorkerW под обои
+    user32.SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, 0, 1000, ctypes.byref(res))
+    user32.SendMessageTimeoutW(progman, 0x052C, 0, 0, 0, 1000, ctypes.byref(res))
+
+    defview = user32.FindWindowExW(progman, None, "SHELLDLL_DefView", None)
+    child_ww = user32.FindWindowExW(progman, None, "WorkerW", None)
+    if defview and child_ww:
+        # Windows 11 24H2: значки и WorkerW - дочерние окна Progman. Встраиваемся в Progman
+        # и ставим своё окно сразу под окном со значками.
+        return {"parent": progman, "after": defview}
+
+    found = []
+
+    def callback(hwnd, _lparam):
+        if user32.FindWindowExW(hwnd, None, "SHELLDLL_DefView", None):
+            ww = user32.FindWindowExW(None, hwnd, "WorkerW", None)   # следующий за окном значков
+            if ww:
+                found.append(ww)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(callback), 0)
+    if found:
+        return {"parent": found[0], "after": None}      # Windows 10 / 11 до 24H2
+    return None
+
+
+def attach_to_desktop(hwnd, desk):
+    """Делаем окно hwnd дочерним окном рабочего стола. True - получилось."""
+    user32.SetParent(hwnd, desk["parent"])
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE) & 0xFFFFFFFF
+    style = (style & ~0x80000000) | 0x40000000          # WS_POPUP -> WS_CHILD
+    user32.SetWindowLongW(hwnd, GWL_STYLE, style)
+    return user32.GetParent(hwnd) == desk["parent"]
+
+
+def place_on_desktop(hwnd, desk, x, y, w, h):
+    """Ставим окно на нужное место (x, y - экранные координаты) и под значки."""
+    rc = wintypes.RECT()
+    user32.GetWindowRect(desk["parent"], ctypes.byref(rc))
+    # SWP_NOACTIVATE | SWP_SHOWWINDOW
+    user32.SetWindowPos(hwnd, desk["after"], int(x - rc.left), int(y - rc.top),
+                        int(w), int(h), 0x0010 | 0x0040)
+
+
+class WallpaperScene:
+    """Уютный зимний вечер: домик в лесу, луна, звёзды, дым из трубы, тёплый свет в окнах,
+    мигающие гирлянды на доме и на ёлке, редкие падающие звёзды."""
+
+    PALETTE = [(255, 90, 90), (255, 205, 80), (100, 230, 130), (110, 180, 255), (215, 130, 255)]
+
+    def __init__(self, w, h, S):
+        self.w, self.h, self.S = float(w), float(h), S
+        self.t = 0.0
+        self.rnd = random.Random(11)
+        rnd = self.rnd
+
+        # --- домик ---
+        W = min(self.w * 0.24, self.h * 0.62)
+        self.W = W
+        self.cx = self.w * 0.66
+        self.gy = self.h * 0.80
+        self.base_y = self.gy + self.h * 0.012
+        self.wall_h = W * 0.52
+        self.wall_top = self.base_y - self.wall_h
+        self.eave = W * 0.07
+        self.apex_y = self.wall_top - W * 0.40
+        self.left = self.cx - W / 2
+        self.right = self.cx + W / 2
+        ww = W * 0.20
+        wy = self.wall_top + self.wall_h * 0.26
+        self.win = [(self.cx - W * 0.33 - ww / 2, wy, ww, ww),
+                    (self.cx + W * 0.33 - ww / 2, wy, ww, ww)]
+        self.win_phase = [0.0, 2.1]
+        self.door = (self.cx - W * 0.075, self.base_y - W * 0.30, W * 0.15, W * 0.30)
+        self.chimney = (self.cx + W * 0.22, self.apex_y + W * 0.03, W * 0.085)   # x, верх, ширина
+
+        # --- звёзды (часть мерцает) ---
+        self.stars = []
+        for _ in range(int(self.w * self.h / 9000)):
+            self.stars.append((rnd.uniform(0, self.w), rnd.uniform(0, self.h * 0.68),
+                               rnd.uniform(0.5, 1.7) * S, rnd.randint(110, 255),
+                               rnd.random() < 0.22, rnd.uniform(0, 6.28), rnd.uniform(0.8, 2.6)))
+        self.twinkle = [s for s in self.stars if s[4]]
+
+        # --- гирлянда на доме ---
+        step = W * 0.055
+        self.wires, self.bulbs = [], []
+        lx, rx = self.left - self.eave, self.right + self.eave
+        ey = self.wall_top + W * 0.02
+        self.lx, self.rx, self.ey = lx, rx, ey
+        for (x0, y0), (x1, y1) in (((lx, ey), (self.cx, self.apex_y)),
+                                   ((self.cx, self.apex_y), (rx, ey))):
+            n = max(3, int(math.hypot(x1 - x0, y1 - y0) / step))
+            pts = [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n + 1)]
+            self.wires.append(pts)
+            self.bulbs += pts[:-1]
+        for sw in range(3):                                # три провисающие гирлянды под карнизом
+            xa = lx + (rx - lx) * sw / 3
+            xb = lx + (rx - lx) * (sw + 1) / 3
+            n = 7
+            pts = [(xa + (xb - xa) * k / n,
+                    ey + W * 0.015 + math.sin(math.pi * k / n) * W * 0.04) for k in range(n + 1)]
+            self.wires.append(pts)
+            self.bulbs += pts[1:-1]
+
+        # --- наряженная ёлка слева от домика ---
+        self.tree_x = self.cx - W * 0.80
+        self.tree_base = self.gy + self.h * 0.03
+        self.tree_h = W * 0.70
+        self.tree_bulbs = []
+        th = self.tree_h
+        for _ in range(26):
+            i = rnd.randrange(4)
+            yb = self.tree_base - th * 0.06 - i * th * 0.20
+            yt = yb - th * 0.36
+            hw = th * 0.30 * (1 - i * 0.2)
+            v = rnd.uniform(0.15, 0.95)
+            y = yb - (yb - yt) * v
+            half = hw * (1 - v) * 0.8
+            self.tree_bulbs.append((self.tree_x + rnd.uniform(-half, half), y))
+
+        # --- спрайты лампочек ---
+        self.px = max(14, int(W * 0.075))
+        self.sprites = [[make_bulb_sprite(col, 0.1 + 0.9 * i / 7, self.px) for i in range(8)]
+                        for col in self.PALETTE]
+        self.smoke = []
+        self.smoke_t = 0.0
+        self.meteor = None
+        self.meteor_t = rnd.uniform(4, 9)
+
+    # ---------- статичная картинка (рисуется один раз) ----------
+    def hill(self, p, base, amp, col, seed):
+        pts = [(0.0, self.h)]
+        n = 60
+        for i in range(n + 1):
+            x = self.w * i / n
+            y = base + amp * (math.sin(x * 0.0021 + seed * 1.7) + 0.55 * math.sin(x * 0.0057 + seed * 3.6))
+            pts.append((x, y))
+        pts.append((self.w, self.h))
+        p.setBrush(B(*col))
+        p.drawPolygon(poly(*pts))
+
+    def pine(self, p, x, base, ht, col):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(B(38, 26, 22))
+        p.drawRect(QRectF(x - ht * 0.03, base - ht * 0.09, ht * 0.06, ht * 0.09))
+        for i in range(4):
+            yb = base - ht * 0.07 - i * ht * 0.22
+            yt = yb - ht * 0.40
+            hw = ht * 0.21 * (1 - i * 0.2)
+            p.setBrush(B(*col))
+            p.drawPolygon(poly((x - hw, yb), (x + hw, yb), (x, yt)))
+            p.setBrush(B(235, 242, 255, 215))                        # снег на лапах
+            p.drawPolygon(poly((x, yt), (x - hw * 0.62, yt + (yb - yt) * 0.55),
+                               (x - hw * 0.25, yt + (yb - yt) * 0.46),
+                               (x, yt + (yb - yt) * 0.58),
+                               (x + hw * 0.25, yt + (yb - yt) * 0.46),
+                               (x + hw * 0.62, yt + (yb - yt) * 0.55)))
+
+    def render_static(self):
+        w, h, S, W = self.w, self.h, self.S, self.W
+        rnd = random.Random(23)
+        pm = QPixmap(int(w), int(h))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # небо
+        g = QLinearGradient(0, 0, 0, h)
+        g.setColorAt(0.0, QColor(6, 11, 40))
+        g.setColorAt(0.45, QColor(22, 32, 86))
+        g.setColorAt(0.78, QColor(64, 66, 128))
+        g.setColorAt(1.0, QColor(90, 92, 150))
+        p.fillRect(QRectF(0, 0, w, h), QBrush(g))
+        p.setPen(Qt.PenStyle.NoPen)
+        for x, y, r, a, tw, _ph, _sp in self.stars:
+            if not tw:
+                p.setBrush(B(255, 255, 255, a))
+                p.drawEllipse(QPointF(x, y), r, r)
+
+        # луна
+        mx, my, mr = w * 0.84, h * 0.17, min(w, h * 1.5) * 0.045
+        halo = QRadialGradient(QPointF(mx, my), mr * 5.0)
+        halo.setColorAt(0.0, QColor(255, 244, 210, 150))
+        halo.setColorAt(0.25, QColor(230, 235, 255, 60))
+        halo.setColorAt(1.0, QColor(150, 170, 255, 0))
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QPointF(mx, my), mr * 5.0, mr * 5.0)
+        p.setBrush(B(255, 250, 228))
+        p.drawEllipse(QPointF(mx, my), mr, mr)
+        p.setBrush(B(236, 228, 200, 150))
+        for dx, dy, rr in ((-0.3, -0.2, 0.22), (0.25, 0.1, 0.17), (-0.05, 0.38, 0.13)):
+            p.drawEllipse(QPointF(mx + dx * mr, my + dy * mr), rr * mr, rr * mr)
+
+        # дальние холмы и лес
+        self.hill(p, h * 0.70, h * 0.035, (36, 46, 108), 1)
+        self.hill(p, h * 0.745, h * 0.03, (28, 38, 94), 2)
+        zone = (self.left - W * 0.62, self.right + W * 0.62)
+        x = -0.02 * w
+        while x < w * 1.02:
+            if not (zone[0] < x < zone[1]):
+                self.pine(p, x, h * 0.775, h * rnd.uniform(0.11, 0.19), (22, 48, 86))
+            x += w * rnd.uniform(0.018, 0.04)
+        self.hill(p, h * 0.80, h * 0.012, (205, 218, 242), 3)
+        x = -0.02 * w
+        while x < w * 1.02:
+            if x < self.left - W * 0.9 or x > self.right + W * 0.9:
+                self.pine(p, x, h * 0.83, h * rnd.uniform(0.17, 0.30), (14, 36, 60))
+            x += w * rnd.uniform(0.04, 0.07)
+
+        # дорожка к двери
+        dcx = self.door[0] + self.door[2] / 2
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(B(176, 192, 228, 150))
+        p.drawPolygon(poly((dcx - W * 0.05, self.base_y), (dcx + W * 0.05, self.base_y),
+                           (dcx + W * 0.30, h), (dcx - W * 0.30, h)))
+
+        # стены из брёвен
+        L, R, top, base = self.left, self.right, self.wall_top, self.base_y
+        p.setBrush(B(122, 80, 48))
+        p.drawRect(QRectF(L, top, W, self.wall_h))
+        log = W * 0.047
+        y = top + log
+        while y < base:
+            p.setPen(QPen(QColor(78, 48, 28), max(1.0, W * 0.006)))
+            p.drawLine(QPointF(L, y), QPointF(R, y))
+            p.setPen(QPen(QColor(150, 102, 64, 140), max(1.0, W * 0.004)))
+            p.drawLine(QPointF(L, y - log * 0.35), QPointF(R, y - log * 0.35))
+            y += log
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(B(142, 94, 58))
+        y = top + log * 0.5
+        while y < base:                                     # торцы брёвен по углам
+            for ex in (L, R):
+                p.drawEllipse(QPointF(ex, y), log * 0.55, log * 0.5)
+            y += log
+
+        # крыша
+        lx, rx, ey, apex = self.lx, self.rx, self.ey, self.apex_y
+        p.setBrush(B(62, 40, 38))
+        p.drawPolygon(poly((lx, ey + W * 0.05), (self.cx, apex - W * 0.005), (rx, ey + W * 0.05)))
+        p.setBrush(B(244, 248, 255))                        # шапка снега на крыше
+        p.drawPolygon(poly((lx - W * 0.012, ey + W * 0.022), (self.cx, apex - W * 0.04),
+                           (rx + W * 0.012, ey + W * 0.022)))
+        xx = lx
+        while xx < rx:                                      # комья снега по краю и сосульки
+            p.setBrush(B(244, 248, 255))
+            p.drawEllipse(QPointF(xx, ey + W * 0.02), W * 0.03, W * 0.022)
+            if col_noise(int(xx), 5) > 0.55:
+                p.setBrush(B(210, 228, 250, 220))
+                ln = W * (0.02 + 0.03 * col_noise(int(xx), 6))
+                p.drawPolygon(poly((xx - W * 0.008, ey + W * 0.035), (xx + W * 0.008, ey + W * 0.035),
+                                   (xx, ey + W * 0.035 + ln)))
+            xx += W * 0.06
+
+        # труба
+        chx, chy, chw = self.chimney
+        p.setBrush(B(112, 62, 54))
+        p.drawRect(QRectF(chx, chy, chw, W * 0.20))
+        p.setBrush(B(244, 248, 255))
+        p.drawRoundedRect(QRectF(chx - chw * 0.12, chy - chw * 0.22, chw * 1.24, chw * 0.45),
+                          chw * 0.2, chw * 0.2)
+
+        # дверь и венок
+        dx, dy, dw, dh = self.door
+        p.setBrush(B(58, 34, 22))
+        p.drawRect(QRectF(dx - dw * 0.1, dy - dw * 0.08, dw * 1.2, dh + dw * 0.08))
+        p.setBrush(B(88, 54, 34))
+        p.drawRect(QRectF(dx, dy, dw, dh))
+        p.setBrush(B(250, 214, 120))
+        p.drawEllipse(QPointF(dx + dw * 0.82, dy + dh * 0.55), dw * 0.05, dw * 0.05)
+        p.setPen(QPen(QColor(34, 120, 70), max(2.0, dw * 0.14)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(dx + dw / 2, dy + dh * 0.28), dw * 0.28, dw * 0.28)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(B(210, 40, 48))
+        p.drawEllipse(QPointF(dx + dw / 2, dy + dh * 0.28 + dw * 0.28), dw * 0.09, dw * 0.09)
+
+        # рамы и подоконники окон (стекло рисуется в динамике)
+        for wx, wy, ww, wh in self.win:
+            p.setBrush(B(58, 36, 26))
+            p.drawRect(QRectF(wx - ww * 0.12, wy - ww * 0.12, ww * 1.24, wh * 1.24))
+            p.setBrush(B(244, 248, 255))
+            p.drawRoundedRect(QRectF(wx - ww * 0.2, wy + wh * 1.1, ww * 1.4, wh * 0.16),
+                              wh * 0.08, wh * 0.08)
+
+        # наряженная ёлка
+        th = self.tree_h
+        p.setBrush(B(46, 30, 24))
+        p.drawRect(QRectF(self.tree_x - th * 0.03, self.tree_base - th * 0.08, th * 0.06, th * 0.08))
+        for i in range(4):
+            yb = self.tree_base - th * 0.06 - i * th * 0.20
+            yt = yb - th * 0.36
+            hw = th * 0.30 * (1 - i * 0.2)
+            p.setBrush(B(30, 112, 74))
+            p.drawPolygon(poly((self.tree_x - hw, yb), (self.tree_x + hw, yb), (self.tree_x, yt)))
+        top_y = self.tree_base - th * 0.06 - 3 * th * 0.20 - th * 0.36
+        p.setBrush(B(255, 220, 90))
+        star = []
+        for k in range(10):
+            a = -math.pi / 2 + k * math.pi / 5
+            rr = th * (0.055 if k % 2 == 0 else 0.024)
+            star.append((self.tree_x + math.cos(a) * rr, top_y + math.sin(a) * rr))
+        p.drawPolygon(poly(*star))
+
+        # провода гирлянд
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(12, 22, 18, 230), max(1.0, W * 0.004)))
+        for pts in self.wires:
+            p.drawPolyline(poly(*pts))
+        p.setPen(Qt.PenStyle.NoPen)
+
+        # передний план: сугробы у стен, холмы, ёлки по краям
+        self.hill(p, h * 0.885, h * 0.02, (214, 226, 246), 4)
+        p.setBrush(B(240, 246, 255))
+        xx = L - W * 0.1
+        while xx < R + W * 0.1:
+            p.drawEllipse(QPointF(xx, base + h * 0.004), W * 0.07, W * 0.026)
+            xx += W * 0.08
+        self.hill(p, h * 0.915, h * 0.02, (236, 243, 255), 5)
+        for fx in (0.03, 0.085, 0.14, 0.95, 0.90):
+            self.pine(p, fx * w, h * 0.93, h * rnd.uniform(0.30, 0.42), (8, 24, 40))
+        p.end()
+        return pm
+
+    # ---------- анимация ----------
+    def window_level(self, i):
+        t = self.t + self.win_phase[i] * 3.0
+        return 0.88 + 0.07 * math.sin(t * 2.3) + 0.05 * math.sin(t * 6.1)
+
+    def step(self, dt, wind):
+        S, W, rnd = self.S, self.W, self.rnd
+        self.t += dt
+        # дым из трубы
+        self.smoke_t += dt
+        chx, chy, chw = self.chimney
+        while self.smoke_t > 0.14:
+            self.smoke_t -= 0.14
+            self.smoke.append([chx + chw / 2 + rnd.uniform(-chw * 0.2, chw * 0.2), chy - W * 0.03,
+                               rnd.uniform(-4, 4) * S, -rnd.uniform(26, 40) * S * self.h / 1080.0,
+                               0.0, rnd.uniform(5.0, 7.0), rnd.uniform(0.02, 0.03) * W])
+        alive = []
+        for sm in self.smoke:
+            sm[4] += dt
+            if sm[4] >= sm[5]:
+                continue
+            sm[2] += (wind * 0.35 * S - sm[2]) * 0.6 * dt
+            sm[0] += sm[2] * dt
+            sm[1] += sm[3] * dt
+            alive.append(sm)
+        self.smoke = alive
+        # падающая звезда
+        if self.meteor is None:
+            self.meteor_t -= dt
+            if self.meteor_t <= 0:
+                self.meteor = [rnd.uniform(0.1, 0.6) * self.w, rnd.uniform(0.04, 0.25) * self.h,
+                               self.w * 0.55, self.h * 0.22, 0.0]
+        else:
+            m = self.meteor
+            m[0] += m[2] * dt
+            m[1] += m[3] * dt
+            m[4] += dt
+            if m[4] > 0.9:
+                self.meteor = None
+                self.meteor_t = rnd.uniform(10, 22)
+
+    def paint_dynamic(self, p):
+        t, W, S = self.t, self.W, self.S
+        p.setPen(Qt.PenStyle.NoPen)
+
+        # свет окон на снегу
+        for i, (x, y, ww, wh) in enumerate(self.win):
+            lv = self.window_level(i)
+            p.setBrush(B(255, 205, 110, int(46 * lv)))
+            p.drawPolygon(poly((x, self.base_y), (x + ww, self.base_y),
+                               (x + ww * 1.7, self.base_y + W * 0.22),
+                               (x - ww * 0.7, self.base_y + W * 0.22)))
+        # тёплое стекло
+        for i, (x, y, ww, wh) in enumerate(self.win):
+            lv = min(1.0, self.window_level(i))
+            gr = QLinearGradient(x, y, x, y + wh)
+            gr.setColorAt(0.0, QColor(int(255 * lv), int(228 * lv), int(150 * lv)))
+            gr.setColorAt(1.0, QColor(int(255 * lv), int(178 * lv), int(86 * lv)))
+            p.setBrush(QBrush(gr))
+            p.drawRect(QRectF(x, y, ww, wh))
+            p.setPen(QPen(QColor(58, 36, 26), max(1.5, ww * 0.06)))
+            p.drawLine(QPointF(x + ww / 2, y), QPointF(x + ww / 2, y + wh))
+            p.drawLine(QPointF(x, y + wh / 2), QPointF(x + ww, y + wh / 2))
+            p.setPen(Qt.PenStyle.NoPen)
+
+        # гирлянды: на доме и на ёлке
+        px = self.px
+        for i, (x, y) in enumerate(self.bulbs):
+            v = 0.5 + 0.5 * math.sin(t * 2.6 + i * 1.9)
+            p.drawPixmap(int(x - px / 2), int(y - px / 2), self.sprites[i % 5][int(v * 7.99)])
+        for i, (x, y) in enumerate(self.tree_bulbs):
+            v = 0.5 + 0.5 * math.sin(t * 3.1 + i * 2.3)
+            p.drawPixmap(int(x - px / 2), int(y - px / 2), self.sprites[(i + 2) % 5][int(v * 7.99)])
+
+        # дым
+        for x, y, _vx, _vy, age, life, size in self.smoke:
+            a = 1.0 - age / life
+            r = size * (1.0 + (1.0 - a) * 2.4)
+            p.setBrush(B(210, 214, 232, int(120 * a)))
+            p.drawEllipse(QPointF(x, y), r, r)
+
+        # мерцающие звёзды
+        for x, y, r, a, _tw, ph, sp in self.twinkle:
+            aa = a * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * sp + ph)))
+            p.setBrush(B(255, 255, 255, int(aa)))
+            p.drawEllipse(QPointF(x, y), r, r)
+
+        # падающая звезда
+        if self.meteor is not None:
+            x, y, vx, vy, age = self.meteor
+            k = max(0.0, 1.0 - age / 0.9)
+            for j in range(7):
+                f = j / 7.0
+                p.setPen(QPen(QColor(255, 255, 255, int(220 * k * (1 - f))), max(1.0, 2.4 * S * (1 - f))))
+                p.drawLine(QPointF(x - vx * 0.05 * f, y - vy * 0.05 * f),
+                           QPointF(x - vx * 0.05 * (f + 0.14), y - vy * 0.05 * (f + 0.14)))
+            p.setPen(Qt.PenStyle.NoPen)
+
+    def dirty_rects(self):
+        """Прямоугольники, которые меняются от кадра к кадру (чтобы не перерисовывать всё)."""
+        W, h = self.W, self.h
+        px = self.px
+        out = []
+        for x, y, ww, wh in self.win:
+            out.append(QRect(int(x - ww * 0.8), int(y - 4), int(ww * 2.6), int(self.base_y - y + W * 0.24)))
+        out.append(QRect(int(self.lx - px), int(self.apex_y - px),
+                         int(self.rx - self.lx + 2 * px), int(self.ey + W * 0.09 - self.apex_y + 2 * px)))
+        th = self.tree_h
+        out.append(QRect(int(self.tree_x - th * 0.36), int(self.tree_base - th - px),
+                         int(th * 0.72), int(th + 2 * px)))
+        chx, chy, chw = self.chimney
+        out.append(QRect(int(chx - W * 0.25), int(max(0, chy - h * 0.42)), int(W * 0.9), int(h * 0.42)))
+        for x, y, r, *_rest in self.twinkle:
+            out.append(QRect(int(x - 4), int(y - 4), 8, 8))
+        if self.meteor is not None:
+            x, y = self.meteor[0], self.meteor[1]
+            out.append(QRect(int(x - self.w * 0.06), int(y - self.h * 0.03),
+                             int(self.w * 0.08), int(self.h * 0.05)))
+        return out
+
+
+class WallpaperWindow(QWidget):
+    """Окно с живыми обоями на одном мониторе."""
+
+    def __init__(self, w, h, S):
+        super().__init__()
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setGeometry(0, 0, int(w), int(h))
+        self.scene = WallpaperScene(w, h, S)
+        self.cache = self.scene.render_static()
+        self.screen_rect = (0, 0, int(w), int(h))
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setClipRegion(ev.region())
+        p.drawPixmap(0, 0, self.cache)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        self.scene.paint_dynamic(p)
+        p.end()
+
+
+class LiveWallpaper:
+    """Запускает живые обои на всех мониторах и двигает анимацию."""
+
+    def __init__(self, overlay):
+        self.ov = overlay
+        self.windows = []
+        self.timer = None
+        self.last = 0.0
+
+    def start(self):
+        """True - обои встроены в рабочий стол и работают."""
+        try:
+            desk = find_desktop()
+            if desk is None:
+                return False
+            for scr in QGuiApplication.screens():
+                g = scr.geometry()
+                win = WallpaperWindow(g.width(), g.height(), self.ov.S)
+                win.screen_rect = (g.x(), g.y(), g.width(), g.height())
+                hwnd = int(win.winId())                 # системное окно создано, но не показано
+                self.windows.append(win)
+                if not attach_to_desktop(hwnd, desk):
+                    self.stop()
+                    return False
+                win.show()
+                place_on_desktop(hwnd, desk, g.x(), g.y(), g.width(), g.height())
+            if not self.windows:
+                return False
+        except Exception:
+            self.stop()
+            return False
+        self.last = time.perf_counter()
+        self.timer = QTimer()
+        self.timer.setTimerType(Qt.TimerType.CoarseTimer)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(int(1000 / WALLPAPER_FPS))
+        return True
+
+    @staticmethod
+    def covered(rects, x, y, w, h):
+        """Монитор целиком закрыт окнами (например, развёрнутым)? Тогда обои не анимируем."""
+        for l, t, r, b in rects:
+            if l <= x + w * 0.04 and t <= y + h * 0.04 and r >= x + w * 0.96 and b >= y + h * 0.96:
+                return True
+        return False
+
+    def tick(self):
+        if self.ov.paused:
+            return
+        now = time.perf_counter()
+        dt = min(now - self.last, 0.1)
+        self.last = now
+        wind = getattr(self.ov, "wind_now", 0.0)
+        for win in self.windows:
+            x, y, w, h = win.screen_rect
+            if self.covered(self.ov.cover_rects, x, y, w, h):
+                continue
+            win.scene.step(dt, wind)
+            for r in win.scene.dirty_rects():
+                win.update(r)
+
+    def stop(self):
+        if self.timer is not None:
+            self.timer.stop()
+            self.timer = None
+        for win in self.windows:
+            try:
+                win.close()
+                win.deleteLater()
+            except Exception:
+                pass
+        self.windows = []
+
+
 # ------------------------- Сугроб -------------------------
 class Pile:
     """
@@ -364,6 +983,7 @@ class Pile:
         self.prev = (0, 0, 0.0)     # где окно было в прошлый раз (для расчёта скорости)
         self.vel = (0.0, 0.0)       # скорость окна, px/сек
         self.path = None            # готовый QPainterPath (в координатах окна)
+        self.grains = None          # зёрна снега на кромке (QPolygonF)
         self.sig = None
         self.dirty = True
         self.built_at = 0.0
@@ -449,7 +1069,7 @@ class Flake:
 
 
 class Crumb:
-    __slots__ = ("x", "y", "vx", "vy", "idx", "bounces")
+    __slots__ = ("x", "y", "vx", "vy", "idx", "bounces", "amt")
 
 
 class Sparkle:
@@ -504,7 +1124,7 @@ class SnowOverlay(QWidget):
         self.slope = math.tan(math.radians(REPOSE_DEG)) * self.column
         self.edge_slope = self.slope * 2.2
         self.grain = 0.45 * S
-        self.crumb_r = [0.9 * S, 1.2 * S, 1.5 * S]
+        self.crumb_r = [0.9 * S, 1.2 * S, 1.5 * S, 2.0 * S, 2.8 * S, 3.8 * S]   # мелкие крошки ... комья
         self.crumb_amt = [0.4 * S, 0.55 * S, 0.7 * S]
         self.crumb_area = 5.0 * S * S
         self.max_drift_taskbar = MAX_DRIFT_TASKBAR * S
@@ -542,7 +1162,9 @@ class SnowOverlay(QWidget):
         grad.setColorAt(0.0, QColor(255, 255, 255))
         grad.setColorAt(1.0, QColor(226, 236, 250))
         self.pile_brush = QBrush(grad)
-        self.pile_pen = QPen(QColor(170, 195, 226, 200), 1.0)
+        self.pile_pen = QPen(QColor(170, 195, 226, 130), 1.0)
+        self.grain_pen = QPen(QColor(255, 255, 255, 235), max(1.4, 1.7 * S),
+                              Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         self.crumb_pens_edge = [QPen(QColor(150, 180, 220, 190), 2 * r + 1.2,
                                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
                                 for r in self.crumb_r]
@@ -601,6 +1223,13 @@ class SnowOverlay(QWidget):
         self.garland_mode = gm if gm in GARLAND_MODES else GARLAND_MODE
         gp = cfg.get("garland_palette")
         self.garland_palette = gp if gp in GARLAND_PALETTES else GARLAND_PALETTE
+        sl = cfg.get("sweep_level")
+        self.sweep_level = sl if sl in SWEEP_POWER else SWEEP_LEVEL
+        self.sweep_arm = 0.0
+        self.ivx = self.ivy = self.pivx = self.pivy = 0.0    # мгновенная скорость курсора
+        self.wallpaper_on = bool(cfg.get("wallpaper_on", WALLPAPER))
+        self.wallpaper = None
+        self.wind_now = 0.0
         self.plows, self.puffs = [], []
         self.plow_cool = {}
         self.plow_check = 0.0
@@ -618,6 +1247,8 @@ class SnowOverlay(QWidget):
         self.show()
         self.apply_styles()
         self.build_tray()
+        if self.wallpaper_on:
+            self.set_wallpaper(True, persist=False)
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -660,13 +1291,36 @@ class SnowOverlay(QWidget):
                else self.vy - random.uniform(10, 120))
         return f
 
-    def spawn_crumb(self, x, y, vx, vy, idx=None):
+    def crumb_class(self, amt):
+        """Размер (класс) крошки по количеству снега в ней."""
+        a = amt / self.S
+        if a < 0.5:
+            return 0
+        if a < 0.8:
+            return 1
+        if a < 1.3:
+            return 2
+        if a < 3.0:
+            return 3
+        if a < 8.0:
+            return 4
+        return 5
+
+    def spawn_crumb(self, x, y, vx, vy, idx=None, amt=None, bounces=0):
+        """Крошка или ком снега. amt - сколько снега (высоты сугроба) в нём; при падении
+        в сугроб эта масса добавляется - так снег не берётся из ниоткуда и не пропадает."""
         if len(self.crumbs) >= MAX_CRUMBS:
-            return
+            return False
         c = Crumb()
-        c.idx = random.randrange(3) if idx is None else idx
-        c.x, c.y, c.vx, c.vy, c.bounces = x, y, vx, vy, 0
+        if amt is None:
+            c.idx = random.randrange(3) if idx is None else idx
+            c.amt = self.crumb_amt[min(c.idx, 2)]
+        else:
+            c.amt = amt
+            c.idx = self.crumb_class(amt)
+        c.x, c.y, c.vx, c.vy, c.bounces = x, y, vx, vy, bounces
         self.crumbs.append(c)
+        return True
 
     def spill(self, pile, left_side, height):
         """Зерно докатилось до края окна и упало вниз крошкой."""
@@ -677,20 +1331,30 @@ class SnowOverlay(QWidget):
         self.spawn_crumb(x, y, vx, random.uniform(-25, 5) * S, random.randrange(2))
 
     def collapse(self, pile):
-        """Окно исчезло - его сугроб рассыпается и падает."""
+        """Окно закрыли или свернули: его сугроб рассыпается на комья и падает вниз.
+        Весь снег сохраняется: чем больше его лежало на окне, тем больше и падает."""
         S = self.S
-        cols = [c for c, v in enumerate(pile.h) if v > 0.4]
-        if not cols:
+        h = pile.h
+        total = sum(h)
+        if total < 0.8 * S:
             return
-        budget = min(150, int(sum(pile.h) / (0.45 * S)))
-        for _ in range(budget):
-            c = random.choice(cols)
+        room = MAX_CRUMBS - len(self.crumbs) - 20
+        n = min(int(total / (1.2 * S)), 200, room)
+        if n < 1:
+            return
+        n = max(n, min(6, room))
+        amt = total / n
+        cols = random.choices(range(pile.n), weights=[v + 1e-6 for v in h], k=n)
+        for c in cols:
             x = pile.left + c * self.column + random.uniform(0, self.column)
-            y = pile.top - pile.h[c] * random.random()
-            self.spawn_crumb(x, y, random.uniform(-40, 40) * S, random.uniform(-30, 10) * S)
+            y = pile.top - h[c] * random.random()
+            self.spawn_crumb(x, y, random.gauss(0, 45) * S, random.uniform(-40, 10) * S, None, amt)
+        pile.h = [0.0] * pile.n
+        pile.dirty = True
 
     def shed_from_motion(self, pile, l, t, now):
-        """Окно двигают - снег с него разлетается."""
+        """Окно двигают - снег с него осыпается. Чем быстрее движение и чем больше на окне
+        снега, тем больше его слетает (доля снега, а не фиксированное число крошек)."""
         S = self.S
         pl, pt, pn = pile.prev
         dt = now - pn
@@ -700,24 +1364,62 @@ class SnowOverlay(QWidget):
         vx, vy = (l - pl) / dt, (t - pt) / dt
         pile.vel = (vx, vy)
         speed = math.hypot(vx, vy)
-        if speed <= SHED_SPEED * S:
+        thr = SHED_SPEED * S
+        if speed <= thr:
             return
-        expected = (speed - SHED_SPEED * S) * dt / (6 * S)
-        n = int(expected) + (1 if random.random() < expected % 1 else 0)
+        rate = min(1.0, (speed - thr) / (800 * S)) * 3.0         # доля снега в секунду
+        frac = 1.0 - math.exp(-rate * dt)
         h = pile.h
-        for _ in range(min(n, 20)):
+        total = 0.0
+        for c in range(pile.n):
+            hv = h[c]
+            if hv > 0.2 * S:
+                take = hv * frac
+                h[c] = hv - take
+                total += take
+        if total <= 0.0:
+            return
+        pile.dirty = True
+        room = MAX_CRUMBS - len(self.crumbs)
+        n = min(16, max(1, int(total / (1.4 * S))), room)
+        if n < 1:
+            return
+        amt = total / n
+        cols = random.choices(range(pile.n), weights=[v + 1e-6 for v in h], k=n)
+        for c in cols:
+            x = l + c * self.column + random.uniform(0, self.column)
+            self.spawn_crumb(x, t - h[c] - 1,
+                             vx * 0.5 + random.gauss(0, 55) * S,
+                             vy * 0.5 - random.uniform(0, 90) * S, None, amt)
+
+    def erode_piles(self, dt, wind):
+        """Ветер сдувает рыхлый снег с верхушек сугробов небольшими комками: сугроб не
+        "приклеен" к окну, а живёт. Чем сильнее ветер и выше сугроб - тем больше сдувает."""
+        if ERODE_RATE <= 0:
+            return
+        S = self.S
+        factor = 0.25 + min(4.0, abs(wind) / 30.0)
+        col = self.column
+        for s in self.surfaces:
+            if s.key == FLOOR_KEY:
+                continue
+            pile = s.pile
+            h = pile.h
             c = max((random.randrange(pile.n) for _ in range(3)), key=lambda i: h[i])
-            idx = random.randrange(3)
-            amt = self.crumb_amt[idx]
-            if h[c] < amt + 0.3:
+            peak = h[c]
+            if peak < 2 * S:
+                continue
+            p = dt * ERODE_RATE * factor * (peak / pile.max_h) * ((s.right - s.left) / 600.0)
+            if random.random() >= p:
+                continue
+            amt = min(peak - 0.5 * S, random.uniform(0.6, 1.8) * S)
+            if amt <= 0:
                 continue
             h[c] -= amt
             pile.dirty = True
-            x = l + c * self.column + random.uniform(0, self.column)
-            y = t - h[c] - 1
-            self.spawn_crumb(x, y,
-                             vx * 0.5 + random.gauss(0, 55) * S,
-                             vy * 0.5 - random.uniform(0, 90) * S, idx)
+            self.spawn_crumb(s.left + c * col + random.uniform(0, col), s.top - h[c],
+                             wind * S * random.uniform(0.6, 1.3) + random.gauss(0, 30) * S,
+                             -random.uniform(20, 90) * S, None, amt)
 
     # ----- окна и сугробы -----
     def refresh(self, now):
@@ -734,7 +1436,8 @@ class SnowOverlay(QWidget):
             for i, (hwnd, l, t, r, b) in enumerate(wins):
                 if len(self.garland_wins) >= GARLAND_WINDOWS:
                     break
-                if r - l < 160 or b - t < 80 or user32.IsZoomed(hwnd):
+                if (r - l < 160 or b - t < 80 or user32.IsZoomed(hwnd)
+                        or fills_work_area(hwnd, l, t, r, b)):
                     continue
                 self.garland_wins.append((hwnd, l, t, r, b, tuple(rects[:i])))
         live_g = {g[0] for g in self.garland_wins}
@@ -775,7 +1478,9 @@ class SnowOverlay(QWidget):
                 self.shed_from_motion(pile, l, t, now)
 
             sig = (r - l, tuple((a - l, b - l) for a, b in visible))
-            occ = rects[:nocc] if DESKTOP_ONLY else ()
+            # панель задач лежит выше окон, но снег на ней - часть рабочего стола:
+            # его закрывают все окна, а не только те, что выше панели в Z-порядке
+            occ = (rects if isinstance(key, tuple) else rects[:nocc]) if DESKTOP_ONLY else ()
             surf = Surface(key, l, t, r, visible, pile, pile.vel, occ)
             surfaces.append(surf)
             if pile.sig != sig or (pile.dirty and now - pile.built_at > 0.07):
@@ -783,6 +1488,27 @@ class SnowOverlay(QWidget):
                 pile.path = self.build_path(surf)
                 pile.dirty = False
                 pile.built_at = now
+
+        # "пол" - низ экрана: сюда ложится снег, если под ним нет панели задач
+        # (например, она скрыта). Пока панель на месте, этот сугроб закрыт ею и не виден.
+        fpile = self.piles.get(FLOOR_KEY)
+        if fpile is None:
+            fpile = Pile(self, self.vw, self.max_drift_taskbar)
+            fpile.prev = (self.vx, self.vy + self.vh, now)
+            self.piles[FLOOR_KEY] = fpile
+        else:
+            fpile.resize(self.vw)
+        fpile.left, fpile.top = self.vx, self.vy + self.vh
+        fpile.missing = 0
+        fsurf = Surface(FLOOR_KEY, self.vx, self.vy + self.vh, self.vx + self.vw,
+                        [(self.vx, self.vx + self.vw)], fpile, (0.0, 0.0),
+                        tuple(self.cover_rects) if DESKTOP_ONLY else ())
+        surfaces.append(fsurf)
+        if fpile.sig != ("floor", self.vw) or (fpile.dirty and now - fpile.built_at > 0.07):
+            fpile.sig = ("floor", self.vw)
+            fpile.path = self.build_path(fsurf)
+            fpile.dirty = False
+            fpile.built_at = now
 
         live = {s.key for s in surfaces}
         for key, pile in list(self.piles.items()):
@@ -810,6 +1536,8 @@ class SnowOverlay(QWidget):
         pile, col = s.pile, self.column
         h, n = pile.h, pile.n
         path = QPainterPath()
+        grains = []
+        S_ = self.S
         for x0, x1 in s.visible:
             c0 = max(0, int((x0 - s.left) // col))
             c1 = min(n, int(math.ceil((x1 - s.left) / col)))
@@ -820,13 +1548,18 @@ class SnowOverlay(QWidget):
                 a = h[c - 1] if c > 0 else h[c]
                 b = h[c + 1] if c < n - 1 else h[c]
                 hv = (a + 2 * h[c] + b) / 4
+                if hv > 0.6:                                   # неровная, рассыпчатая кромка
+                    hv = max(0.0, hv + (col_noise(c) - 0.5) * 1.3 * S_ * min(1.0, hv / (4 * S_)))
                 x = min(max(s.left + c * col + col / 2, x0), x1) - s.left
                 pts.append((x, -hv))
+                if hv > 1.5 * S_ and col_noise(c, 1) > 0.5:
+                    grains.append(QPointF(x, -hv - (0.4 + col_noise(c, 2) * 1.8) * S_))
             path.moveTo(pts[0][0], 1.5)
             for x, y in pts:
                 path.lineTo(x, y)
             path.lineTo(pts[-1][0], 1.5)
             path.closeSubpath()
+        s.pile.grains = QPolygonF(grains) if grains else None
         return path
 
     # ----- земля под ногами -----
@@ -897,6 +1630,8 @@ class SnowOverlay(QWidget):
                 self.next_plow_kind()
             elif name == "plow_now":
                 self.call_plows()
+            elif name == "wallpaper":
+                self.set_wallpaper(not self.wallpaper_on)
         return False
 
     def set_weather(self, name):
@@ -985,12 +1720,17 @@ class SnowOverlay(QWidget):
             self.cur = (cx, cy)
         ivx = (cx - self.cur[0]) / dt
         ivy = (cy - self.cur[1]) / dt
+        if abs(ivx) + abs(ivy) > 9000 * S:       # курсор "телепортировался" (лаг, удалённый стол)
+            ivx = ivy = 0.0
+        self.pivx, self.pivy = self.ivx, self.ivy
+        self.ivx, self.ivy = ivx, ivy
         self.cvx = self.cvx * 0.6 + ivx * 0.4
         self.cvy = self.cvy * 0.6 + ivy * 0.4
         self.cur = (cx, cy)
         pressed = self.key_down(0x01)           # левая кнопка мыши
 
         if not self.interactive:
+            self.sweep_arm = 0.0
             if self.held is not None:
                 self.release()
             self.set_capture(False)
@@ -1003,8 +1743,11 @@ class SnowOverlay(QWidget):
                 self.grab(target, cx, cy)
             elif not pressed:
                 self.sweep(cx, cy, dt)
+            else:
+                self.sweep_arm = 0.0
             self.set_capture(target is not None or self.held is not None)
         else:
+            self.sweep_arm = 0.0
             if pressed:
                 self.drag(self.held, cx, cy, dt)
             else:
@@ -1014,40 +1757,138 @@ class SnowOverlay(QWidget):
                            else Qt.CursorShape.OpenHandCursor)
         self.prev_pressed = pressed
 
+    def build_zones(self, key):
+        """Участки поверхности key, где стоят шары и снеговики: снег под ними курсор не трогает,
+        чтобы они не проваливались и можно было спокойно лепить."""
+        pad = 10 * self.S
+        zones = []
+        for b in self.balls:
+            if b.r > 0 and not b.held and b.key == key:
+                zones.append((b.x - b.r - pad, b.x + b.r + pad))
+        for t in self.towers:
+            if t.key == key and not t.falling:
+                rm = max(t.radii)
+                zones.append((t.x - rm - pad, t.x + rm + pad))
+        return zones
+
     def sweep(self, cx, cy, dt):
-        """Варежка: быстрое движение курсора над сугробом сметает снег."""
+        """Варежка: взмах курсора над сугробом сметает снег позади курсора ("шлейф").
+
+        Чем быстрее движение вдоль сугроба, тем больше снега уносит. Чтобы это не мешало лепить:
+          * медленное движение (прицеливание) снег не трогает;
+          * считается мгновенная скорость ВДОЛЬ сугроба: остановились - смахивание сразу
+            прекращается, а резкий вертикальный подлёт почти не в счёт;
+          * сметается только снег ПОЗАДИ курсора, а в радиусе SWEEP_GUARD вокруг него и
+            впереди снег не трогается: рывок к нужной точке и остановка оставляют снег для лепки;
+          * снег под шарами и снеговиками (и рядом с ними) не смахивается;
+          * при зажатой кнопке и пока шар в руке смахивания нет.
+        """
         S = self.S
-        speed = math.hypot(self.cvx, self.cvy)
-        if speed < SWEEP_SPEED * S:
+        power = SWEEP_POWER.get(self.sweep_level, 1.0)
+        if power <= 0:
+            self.sweep_arm = 0.0
             return
         R = SWEEP_RADIUS * S
+        guard = SWEEP_GUARD * S
         col = self.column
-        for s in self.surfaces:
-            if cx < s.left - R or cx > s.right + R:
-                continue
-            if self.covered(cx, cy, s.occ):
-                continue
+        ax = 0.5 * (self.ivx + self.pivx)
+        ay = 0.5 * (self.ivy + self.pivy)
+        hs = math.hypot(ax, 0.35 * ay) / S                  # скорость вдоль сугроба, "ед." в сек
+        direction = 1.0 if ax >= 0 else -1.0
+
+        work = []                                            # (поверхность, [(столбик, расстояние позади)])
+        if hs >= SWEEP_SPEED:
+            for s in self.surfaces:
+                if cx < s.left - R or cx > s.right + R:
+                    continue
+                if self.covered(cx, cy, s.occ):
+                    continue
+                pile = s.pile
+                h = pile.h
+                zones = self.build_zones(s.key)
+                c0 = max(0, int((cx - R - s.left) // col))
+                c1 = min(pile.n, int((cx + R - s.left) // col) + 1)
+                cols = []
+                for c in range(c0, c1):
+                    if h[c] <= 0.5 * S:
+                        continue
+                    if cy + R < s.top - h[c] or cy - R > s.top + 6 * S:
+                        continue
+                    x = s.left + c * col + col / 2
+                    behind = (cx - x) * direction            # > 0: столбик остался позади курсора
+                    if behind < guard or behind > R:
+                        continue
+                    if any(a <= x <= b for a, b in zones):
+                        continue
+                    cols.append((c, behind))
+                if cols:
+                    work.append((s, cols))
+
+        if not work:
+            self.sweep_arm = 0.0
+            return
+        self.sweep_arm += abs(self.ivx) * dt / S             # путь, пройденный над снегом
+        if self.sweep_arm < SWEEP_ARM_DIST:
+            return
+
+        # доля снега, уносимая за кадр: от ~3% на малой скорости до 80% при резком взмахе
+        f0 = max(0.03, min(0.8, (hs - 80.0) / 1200.0)) * power
+        f = 1.0 - (1.0 - min(0.95, f0)) ** (dt * 40.0)
+        budget = 45                                          # лимит брызг за кадр
+        for s, cols in work:
             pile = s.pile
             h = pile.h
-            c0 = max(0, int((cx - R - s.left) // col))
-            c1 = min(pile.n, int((cx + R - s.left) // col) + 1)
-            cols = [c for c in range(c0, c1)
-                    if h[c] > 0.5 * S and cy + R >= s.top - h[c] and cy - R <= s.top + 6 * S]
-            if not cols:
-                continue
-            budget = min(14, int(speed * dt / (4 * S)) + 1)
-            for _ in range(budget):
-                c = random.choice(cols)
-                idx = random.randrange(3)
-                amt = self.crumb_amt[idx]
-                if h[c] < amt:
+            for c, behind in cols:
+                x = s.left + c * col + col / 2
+                fall = 1.0 - (behind - guard) / max(1.0, R - guard)   # ближе к курсору - сильнее
+                take = h[c] * min(0.95, f * (0.35 + 0.65 * fall))
+                if take <= 0.0:
                     continue
-                h[c] -= amt
-                x = s.left + c * col + random.uniform(0, col)
-                self.spawn_crumb(x, s.top - h[c],
-                                 self.cvx * 0.5 + random.gauss(0, 60) * S,
-                                 self.cvy * 0.5 - random.uniform(30, 100) * S, idx)
+                h[c] -= take
+                want = take / (2.5 * S)
+                n = min(2, int(want) + (1 if random.random() < want % 1 else 0))
+                for _ in range(n):
+                    if budget <= 0:
+                        break
+                    budget -= 1
+                    self.spawn_crumb(x + random.uniform(-col / 2, col / 2),
+                                     s.top - h[c] - random.uniform(0, take),
+                                     self.cvx * 0.55 + random.gauss(0, 70) * S,
+                                     self.cvy * 0.3 - random.uniform(60, 200) * S)
             pile.dirty = True
+
+    def tray_hidden(self, s):
+        """Панель задач целиком закрыта окнами (например, развёрнутым на весь экран)?"""
+        y = s.top - 20 * self.S
+        for l, t, r, b in s.occ:
+            if l <= s.left and r >= s.right and t <= y and b >= s.top:
+                return True
+        return False
+
+    def smash_ball(self, b, push):
+        S = self.S
+        n = max(2, min(40, int(math.pi * b.r * b.r / self.crumb_area)))
+        for _ in range(n):
+            a = random.uniform(0, math.tau)
+            d = random.uniform(0, b.r)
+            self.spawn_crumb(b.x + math.cos(a) * d, b.y + math.sin(a) * d,
+                             push + random.gauss(0, 110) * S, random.uniform(-260, -40) * S)
+        b.r = 0.0
+
+    def plow_smash(self, pl, s, f0, f1):
+        """Отвал врезается в снеговиков и шары, стоящие на панели, и разносит их в снежную пыль."""
+        lo, hi = min(f0, f1), max(f0, f1)
+        push = pl.dir * pl.speed * 0.8
+        hit = [t for t in self.towers
+               if t.key == pl.key and not t.falling
+               and lo <= t.x + t.radii[0] and hi >= t.x - t.radii[0]]
+        for t in hit:
+            self.shatter(t, push)
+            self.towers.remove(t)
+        for b in self.balls:
+            if (b.r > 0 and not b.held and b.key == pl.key
+                    and lo <= b.x + b.r and hi >= b.x - b.r):
+                self.smash_ball(b, push)
 
     def scoop(self, s, cx):
         """Вытягиваем комочек из сугроба. Возвращает его радиус или None."""
@@ -1132,6 +1973,19 @@ class SnowOverlay(QWidget):
         lim = 1800 * S
         b.vx = max(-lim, min(lim, self.cvx * 0.8))
         b.vy = max(-lim, min(lim, self.cvy * 0.8))
+        # шар отпустили в толще снега или на самой поверхности - ставим его сверху,
+        # иначе он провалился бы сквозь окно или панель задач
+        best = None
+        for s in self.surfaces:
+            if b.x < s.left or b.x >= s.right or not s.is_visible_at(b.x):
+                continue
+            gy = self.ground_y(s, b.x, b.r)
+            if b.y + b.r > gy and b.y <= s.top + 6 * S and (best is None or gy < best[1]):
+                best = (s, gy)
+        if best is not None:
+            b.y = best[1] - b.r
+            b.key = best[0].key
+            b.vy = 0.0
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def shed_ball(self, b, n):
@@ -1323,7 +2177,7 @@ class SnowOverlay(QWidget):
             alive.append(sp)
         self.sparkles = alive
 
-    def shatter(self, t):
+    def shatter(self, t, push=0.0):
         S = self.S
         total = sum(math.pi * r * r for r in t.radii)
         n = min(90, int(total / self.crumb_area))
@@ -1332,7 +2186,7 @@ class SnowOverlay(QWidget):
                 a = random.uniform(0, math.tau)
                 d = random.uniform(0, r)
                 self.spawn_crumb(cx + math.cos(a) * d, cy + math.sin(a) * d,
-                                 random.gauss(0, 120) * S, random.uniform(-200, 0) * S)
+                                 random.gauss(0, 120) * S + push, random.uniform(-200, 0) * S)
 
     def step_towers(self, dt):
         S = self.S
@@ -1393,7 +2247,8 @@ class SnowOverlay(QWidget):
                     wind_dir=self.wind_dir, plow_enabled=self.plow_enabled,
                     plow_kind=self.plow_kind, custom_image=self.custom_path,
                     garlands_on=self.garlands_on, garland_mode=self.garland_mode,
-                    garland_palette=self.garland_palette)
+                    garland_palette=self.garland_palette, sweep_level=self.sweep_level,
+                    wallpaper_on=self.wallpaper_on)
         try:
             path = self.settings_file()
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1409,6 +2264,33 @@ class SnowOverlay(QWidget):
     # ----- переключатели (их вызывают и меню в трее, и горячие клавиши) -----
     def set_interactive(self, on):
         self.interactive = bool(on)
+        self.after_change()
+
+    def set_wallpaper(self, on, persist=True):
+        """Включить или выключить живые обои. Родные обои при этом не трогаются."""
+        on = bool(on)
+        if on and self.wallpaper is None:
+            wp = LiveWallpaper(self)
+            if wp.start():
+                self.wallpaper = wp
+            else:
+                wp.stop()
+                on = False
+                self.tray.showMessage("Новогодний снег",
+                                      "Не удалось встроить живые обои в рабочий стол "
+                                      "на этой версии Windows.")
+        elif not on and self.wallpaper is not None:
+            self.wallpaper.stop()
+            self.wallpaper = None
+        self.wallpaper_on = on
+        if persist:
+            self.after_change()
+        else:
+            self.sync_menu()
+
+    def set_sweep_level(self, level):
+        self.sweep_level = level
+        self.sweep_arm = 0.0
         self.after_change()
 
     def set_wind(self, direction):
@@ -1494,6 +2376,9 @@ class SnowOverlay(QWidget):
         self.sparkles = []
 
     def quit_app(self):
+        if self.wallpaper is not None:
+            self.wallpaper.stop()
+            self.wallpaper = None
         try:
             self.tray.hide()
         except Exception:
@@ -1530,6 +2415,10 @@ class SnowOverlay(QWidget):
         self.tray = QSystemTrayIcon(self.make_icon(), self)
         self.tray.setToolTip("Новогодний снег")
         m = self.menu = QMenu()
+
+        self.add_action(m, "Живые обои", "wallpaper",
+                        lambda checked=False: self.set_wallpaper(checked), True)
+        m.addSeparator()
 
         # снегоуборщик
         self.add_action(m, "Снегоуборщик", "plow",
@@ -1582,6 +2471,12 @@ class SnowOverlay(QWidget):
         # снег
         self.add_action(m, "Управление снегом мышью", "interactive",
                         lambda checked=False: self.set_interactive(checked), True)
+        sub = m.addMenu("Чувствительность смахивания")
+        grp = QActionGroup(self)
+        self.groups.append(grp)
+        for k, name in SWEEP_LEVEL_NAMES.items():
+            self.add_action(sub, name, "sweep:" + k,
+                            lambda checked=False, kk=k: self.set_sweep_level(kk), True, grp)
         self.add_action(m, "Насыпать сугробы", "fill", lambda checked=False: self.fill_piles())
         self.add_action(m, "Убрать весь снег", "clear", lambda checked=False: self.clear_all())
         m.addSeparator()
@@ -1606,6 +2501,7 @@ class SnowOverlay(QWidget):
                 a.setChecked(bool(value))
                 a.blockSignals(False)
 
+        put("wallpaper", self.wallpaper_on)
         put("plow", self.plow_enabled)
         for k in PLOW_ORDER:
             put("kind:" + k, self.plow_kind == k)
@@ -1620,6 +2516,8 @@ class SnowOverlay(QWidget):
         for d in (-1, 0, 1):
             put("wind:%d" % d, self.wind_dir == d)
         put("interactive", self.interactive)
+        for k in SWEEP_POWER:
+            put("sweep:" + k, self.sweep_level == k)
         put("paused", self.paused)
 
     # ----- снегоуборщик: когда выезжает, как чистит -----
@@ -1628,7 +2526,7 @@ class SnowOverlay(QWidget):
             self.set_plow_enabled(True)
         busy = {pl.key for pl in self.plows}
         for s in self.surfaces:
-            if isinstance(s.key, tuple) and s.key not in busy:
+            if is_tray(s.key) and s.key not in busy:
                 self.start_plow(s)
 
     def start_plow(self, s):
@@ -1719,12 +2617,13 @@ class SnowOverlay(QWidget):
             self.plow_check = now
             busy = {pl.key for pl in self.plows}
             for s in self.surfaces:
-                if not isinstance(s.key, tuple) or s.key in busy:
+                if not is_tray(s.key) or s.key in busy:
                     continue
                 if now < self.plow_cool.get(s.key, 0.0):
                     continue
                 pile = s.pile
-                if sum(pile.h) / (pile.n * pile.max_h) >= PLOW_TRIGGER:
+                if (sum(pile.h) / (pile.n * pile.max_h) >= PLOW_TRIGGER
+                        and not self.tray_hidden(s)):
                     self.start_plow(s)
 
         alive = []
@@ -1737,6 +2636,7 @@ class SnowOverlay(QWidget):
             pl.dist += move
             front = pl.x + pl.dir * pl.front
             self.plow_clear(pl, s, pl.last_front, front)
+            self.plow_smash(pl, s, pl.last_front, front)
             pl.last_front = front
             self.plow_effects(pl, s, dt)
             margin = pl.length * 0.6
@@ -2015,7 +2915,21 @@ class SnowOverlay(QWidget):
         gust = wc["gust"] * (1.0 if self.wind_dir else 0.35)
         wind = (wc["wind"] * self.wind_dir
                 + gust * math.sin(self.t * 0.35) * math.sin(self.t * 0.13 + 1.0))
+        self.wind_now = wind
         speed_mul, sway_mul = wc["speed"], wc["sway"]
+
+        # курсор как порыв ветра: снежинки рядом с ним летят за движением мыши
+        push = False
+        if (self.interactive and SWEEP_FLAKES and self.cur is not None
+                and SWEEP_POWER.get(self.sweep_level, 1.0) > 0
+                and math.hypot(self.cvx, self.cvy) > 90 * S):
+            push = True
+            pcx, pcy = self.cur
+            lim = 1200 * S
+            pvx = max(-lim, min(lim, self.cvx * 0.8))
+            pvy = max(-lim, min(lim, self.cvy * 0.8))
+            pr = 90 * S
+            pr2 = pr * pr
 
         # --- снежинки ---
         flakes = self.flakes
@@ -2026,6 +2940,13 @@ class SnowOverlay(QWidget):
             x = f.x + (wind + math.sin(f.phase) * SWAY * f.sway * sway_mul) * S * dt
             y = f.y + f.vy * speed_mul * dt
             half = f.half
+            if push:
+                ddx, ddy = x - pcx, y - pcy
+                d2 = ddx * ddx + ddy * ddy
+                if d2 < pr2:
+                    fall = 1.0 - math.sqrt(d2) / pr
+                    x += pvx * fall * dt
+                    y += pvy * fall * dt
 
             if x < vx - 30:
                 x += vw + 60
@@ -2071,19 +2992,25 @@ class SnowOverlay(QWidget):
                         break
             if land:
                 s, col, surf_y = land
-                if c.vy > BOUNCE_SPEED * S and c.bounces < 2:
-                    ny = surf_y - r
-                    c.vy = -c.vy * 0.28
-                    c.vx = c.vx * 0.6 + random.uniform(-40, 40) * S
-                    c.bounces += 1
-                else:
-                    s.pile.drop(col, self.crumb_amt[c.idx])
-                    continue
+                amt = c.amt
+                # снег - не мячик: он не отскакивает, а ложится в сугроб. При сильном ударе
+                # от него отлетает лишь немного снежной пыли (она расходуется из его же массы)
+                if c.vy > SPLASH_SPEED * S and c.bounces < 2 and amt >= 0.9 * S:
+                    for _k in range(min(3, 1 + int(amt / (3 * S)))):
+                        sa = self.crumb_amt[0]
+                        if amt - sa < 0.2 * S:
+                            break
+                        amt -= sa
+                        self.spawn_crumb(nx, surf_y - 1, random.gauss(0, 45) * S,
+                                         -random.uniform(40, 110) * S, 0, sa, 2)
+                s.pile.drop(col, amt)
+                continue
             elif ny > vy + vh + 40 or nx < vx - 150 or nx > vx + vw + 150:
                 continue
             c.x, c.y = nx, ny
             alive.append(c)
         self.crumbs = alive
+        self.erode_piles(dt, wind)
 
         # --- шары и снеговики ---
         self.step_balls(dt)
@@ -2235,6 +3162,9 @@ class SnowOverlay(QWidget):
                 p.setClipRegion(region)
             p.translate(s.left, s.top)
             p.drawPath(path)
+            if s.pile.grains is not None:                 # отдельные снежинки-зёрна на кромке
+                p.setPen(self.grain_pen)
+                p.drawPoints(s.pile.grains)
             p.restore()
 
         # гирлянды на окнах и снегоуборщик
@@ -2292,10 +3222,10 @@ class SnowOverlay(QWidget):
             if region is not None:
                 p.setClipRegion(region)
 
-            groups = ([], [], [])
+            groups = [[] for _ in self.crumb_r]
             for c in self.crumbs:
                 groups[c.idx].append(QPointF(c.x, c.y))
-            for i in range(3):
+            for i in range(len(groups)):
                 if groups[i]:
                     poly = QPolygonF(groups[i])
                     p.setPen(self.crumb_pens_edge[i])
