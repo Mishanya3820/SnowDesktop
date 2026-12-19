@@ -965,12 +965,9 @@ class LiveWallpaper:
                 # close() только скрывает QWidget. Для окна, вручную встроенного
                 # через SetParent в WorkerW/Progman, этого недостаточно:
                 # системный HWND может остаться поверх штатных обоев.
+                # hide() убирает окно с экрана, а destroy() синхронно
+                # уничтожает нативный HWND, созданный при встраивании в рабочий стол.
                 win.hide()
-                hwnd = int(win.winId())
-
-                # Сначала гарантированно убираем окно с экрана, затем уничтожаем
-                # нативное окно. QWidget.destroy() синхронно вызывает DestroyWindow.
-                user32.ShowWindow(hwnd, 0)  # SW_HIDE
                 win.destroy(True, True)
 
                 # После уничтожения HWND освобождаем сам объект Qt.
