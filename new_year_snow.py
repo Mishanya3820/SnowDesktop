@@ -137,6 +137,9 @@ user32.SetParent.restype = wintypes.HWND
 user32.GetParent.argtypes = [wintypes.HWND]
 user32.GetParent.restype = wintypes.HWND
 user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.DestroyWindow.restype = wintypes.BOOL
 user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -911,6 +914,7 @@ class LiveWallpaper:
                 win = WallpaperWindow(g.width(), g.height(), self.ov.S)
                 win.screen_rect = (g.x(), g.y(), g.width(), g.height())
                 hwnd = int(win.winId())                 # системное окно создано, но не показано
+                win._desktop_hwnd = hwnd                # сохраняем HWND до завершения Qt-объекта
                 self.windows.append(win)
                 if not attach_to_desktop(hwnd, desk):
                     self.stop()
@@ -953,7 +957,7 @@ class LiveWallpaper:
                 win.update(r)
 
     def stop(self):
-        """Полностью удаляем окна обоев из рабочего стола Windows."""
+        """Полностью удаляем нативные окна обоев из рабочего стола Windows."""
         if self.timer is not None:
             self.timer.stop()
             self.timer.deleteLater()
@@ -962,22 +966,28 @@ class LiveWallpaper:
         windows, self.windows = self.windows, []
         for win in windows:
             try:
-                # close() только скрывает QWidget. Для окна, вручную встроенного
-                # через SetParent в WorkerW/Progman, этого недостаточно:
-                # системный HWND может остаться поверх штатных обоев.
-                # hide() убирает окно с экрана, а destroy() синхронно
-                # уничтожает нативный HWND, созданный при встраивании в рабочий стол.
                 win.hide()
-                win.destroy(True, True)
 
-                # После уничтожения HWND освобождаем сам объект Qt.
+                # Окно вручную переподчинено WorkerW/Progman через SetParent.
+                # Поэтому дополнительно уничтожаем сохранённый HWND средствами WinAPI,
+                # а не полагаемся только на обёртку QWidget.
+                hwnd = getattr(win, "_desktop_hwnd", None)
+                if hwnd and user32.IsWindow(hwnd):
+                    if not user32.DestroyWindow(hwnd):
+                        error = ctypes.get_last_error()
+                        # Если WinAPI не смог уничтожить окно, пробуем штатный путь Qt.
+                        win.destroy(True, True)
+                        if user32.IsWindow(hwnd):
+                            raise ctypes.WinError(error)
+
+                # Освобождаем Qt-объект. После DestroyWindow HWND уже не существует.
                 win.deleteLater()
             except Exception:
-                # Даже если один монитор завершился с ошибкой, остальные окна
-                # должны быть обработаны.
+                # Ошибка одного монитора не должна мешать очистке остальных.
                 try:
-                    win.hide()
-                    win.destroy(True, True)
+                    hwnd = getattr(win, "_desktop_hwnd", None)
+                    if hwnd and user32.IsWindow(hwnd):
+                        user32.DestroyWindow(hwnd)
                     win.deleteLater()
                 except Exception:
                     pass
